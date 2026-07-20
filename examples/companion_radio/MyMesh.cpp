@@ -3,6 +3,11 @@
 #include <Arduino.h> // needed for PlatformIO
 #include <Mesh.h>
 
+#include "FeedbackLed.h"
+#ifdef PIN_FEEDBACK_LED
+FeedbackLed feedback_led;
+#endif
+
 #define CMD_APP_START                 1
 #define CMD_SEND_TXT_MSG              2
 #define CMD_SEND_CHANNEL_TXT_MSG      3
@@ -971,6 +976,10 @@ void MyMesh::begin(bool has_display) {
 
 #if ENABLE_PRESET_MESSAGES
   _store->loadPresets(presets);
+#endif
+
+#ifdef PIN_FEEDBACK_LED
+  feedback_led.begin();
 #endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
@@ -2026,7 +2035,11 @@ bool MyMesh::sendPresetMessage(int idx, int channel_idx) {
   ChannelDetails channel;
   if (!getChannel(channel_idx, channel) || !channel.name[0]) return false;
   uint32_t timestamp = getRTCClock()->getCurrentTimeUnique();
-  return sendGroupMessage(timestamp, channel.channel, _prefs.node_name, presets.msgs[idx], strlen(presets.msgs[idx]));
+  bool ok = sendGroupMessage(timestamp, channel.channel, _prefs.node_name, presets.msgs[idx], strlen(presets.msgs[idx]));
+#ifdef PIN_FEEDBACK_LED
+  if (ok) feedback_led.pulse(1, 300);   // preset sent: one long blink
+#endif
+  return ok;
 }
 #endif
 
@@ -2037,6 +2050,10 @@ void MyMesh::setTrackerActive(bool on) {
   if (on) {
     next_tracker_send = 0;   // send first report on next loop
   }
+#ifdef PIN_FEEDBACK_LED
+  if (on) feedback_led.pulse(3);          // tracker started: triple blink
+  else    feedback_led.pulse(1, 400);     // tracker stopped: one long blink
+#endif
 }
 
 #ifndef BATT_MIN_MILLIVOLTS
@@ -2058,8 +2075,12 @@ bool MyMesh::sendTrackerReport() {
     pct = constrain(pct, 0, 100);
     len += sprintf(&text[len], " batt: %d%%", pct);
   }
-  return sendGroupMessage(getRTCClock()->getCurrentTimeUnique(), channel.channel,
-                          _prefs.node_name, text, len);
+  bool ok = sendGroupMessage(getRTCClock()->getCurrentTimeUnique(), channel.channel,
+                             _prefs.node_name, text, len);
+#ifdef PIN_FEEDBACK_LED
+  if (ok) feedback_led.pulse(2);   // tracker report sent: double blink
+#endif
+  return ok;
 }
 #endif
 
@@ -2318,6 +2339,10 @@ void MyMesh::checkSerialInterface() {
 
 void MyMesh::loop() {
   BaseChatMesh::loop();
+
+#ifdef PIN_FEEDBACK_LED
+  feedback_led.loop();
+#endif
 
   if (_cli_rescue) {
     checkCLIRescueCmd();

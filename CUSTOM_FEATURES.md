@@ -121,6 +121,26 @@ The new value is applied to the SX1262 immediately, saved to flash, and shown
 in an alert. (TX power can still be set from the app under Radio settings, as
 in stock firmware — both write the same preference.)
 
+## Feature 5 — LED feedback (RAK4631)
+
+Both onboard LEDs are used for glanceable status (the BLE stack's automatic
+control of the blue LED is disabled — check your phone for connection state):
+
+**Green** (status): a 20 ms blip every 4 s = alive; a long 200 ms blink every
+4 s = unread messages waiting.
+
+**Blue** (events):
+
+| Pattern | Meaning |
+|---|---|
+| 3 quick blinks | tracker started |
+| 2 quick blinks | tracker report sent |
+| 1 long blink (300 ms) | preset message sent |
+| 1 long blink (400 ms) | tracker stopped |
+
+Enabled by `PIN_STATUS_LED`, `PIN_FEEDBACK_LED` and `DISABLE_BLE_CONN_LED` in
+the RAK env. The T096 env leaves LED behaviour stock.
+
 ## Notes
 
 - All custom code is gated behind `ENABLE_PRESET_MESSAGES` / runtime settings,
