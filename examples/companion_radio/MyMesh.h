@@ -166,13 +166,36 @@ protected:
 public:
   void savePrefs() { _store->savePrefs(_prefs, sensors.node_lat, sensors.node_lon); }
 
+#if ENABLE_PRESET_MESSAGES
+  PresetMessages presets;
+  void savePresets() { _store->savePresets(presets); }
+  bool sendPresetMessage(int idx, int channel_idx);   // send preset msg to a group channel
+  bool getChannelByIdx(int idx, ChannelDetails& ch) { return getChannel(idx, ch); }
+
+#if ENV_INCLUDE_GPS == 1
+  // tracker mode: periodic position reports to _prefs.tracker_channel_idx until cancelled
+  void setTrackerActive(bool on);
+  bool isTrackerActive() const { return tracker_active; }
+  bool sendTrackerReport();
+#endif
+#endif
+
+  // apply and persist a new TX power setting (used by on-device UI quick-select)
+  void setTxPowerDbm(int8_t dbm);
+
 #if ENV_INCLUDE_GPS == 1
   void applyGpsPrefs() {
+    char num_str[12];  // Max: 24 hours = 86400 seconds (5 digits + null)
+    if (_prefs.gps_timeout > 0) {
+      sprintf(num_str, "%u", _prefs.gps_timeout);
+      sensors.setSettingValue("gps_timeout", num_str);
+    }
+    sprintf(num_str, "%u", _prefs.gps_cycle);
+    sensors.setSettingValue("gps_cycle", num_str);
     sensors.setSettingValue("gps", _prefs.gps_enabled ? "1" : "0");
     if (_prefs.gps_interval > 0) {
-      char interval_str[12];  // Max: 24 hours = 86400 seconds (5 digits + null)
-      sprintf(interval_str, "%u", _prefs.gps_interval);
-      sensors.setSettingValue("gps_interval", interval_str);
+      sprintf(num_str, "%u", _prefs.gps_interval);
+      sensors.setSettingValue("gps_interval", num_str);
     }
   }
 #endif
@@ -181,6 +204,12 @@ public:
   bool hasPendingWork() const;
 
 private:
+#if ENV_INCLUDE_GPS == 1
+  bool tracker_active = false;
+  bool tracker_fix_pending = false;
+  unsigned long next_tracker_send = 0;
+  unsigned long tracker_fix_request_time = 0;
+#endif
   void writeOKFrame();
   void writeErrFrame(uint8_t err_code);
   void writeDisabledFrame();

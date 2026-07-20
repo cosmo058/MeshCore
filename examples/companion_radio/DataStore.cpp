@@ -233,6 +233,14 @@ void DataStore::loadPrefsInt(const char *filename, NodePrefs& _prefs, double& no
     file.read((uint8_t *)&_prefs.rx_boosted_gain, sizeof(_prefs.rx_boosted_gain));         // 89
     file.read((uint8_t *)_prefs.default_scope_name, sizeof(_prefs.default_scope_name));    // 90
     file.read((uint8_t *)_prefs.default_scope_key, sizeof(_prefs.default_scope_key));     // 121
+    if (file.available() >= (int)(sizeof(_prefs.gps_cycle) + sizeof(_prefs.gps_timeout))) {
+      file.read((uint8_t *)&_prefs.gps_cycle, sizeof(_prefs.gps_cycle));                   // 137
+      file.read((uint8_t *)&_prefs.gps_timeout, sizeof(_prefs.gps_timeout));               // 141
+    }
+    if (file.available() >= (int)(sizeof(_prefs.tracker_interval) + sizeof(_prefs.tracker_channel_idx))) {
+      file.read((uint8_t *)&_prefs.tracker_interval, sizeof(_prefs.tracker_interval));     // 145
+      file.read((uint8_t *)&_prefs.tracker_channel_idx, sizeof(_prefs.tracker_channel_idx)); // 149
+    }
 
     file.close();
   }
@@ -273,10 +281,64 @@ void DataStore::savePrefs(const NodePrefs& _prefs, double node_lat, double node_
     file.write((uint8_t *)&_prefs.rx_boosted_gain, sizeof(_prefs.rx_boosted_gain));         // 89
     file.write((uint8_t *)_prefs.default_scope_name, sizeof(_prefs.default_scope_name));    // 90
     file.write((uint8_t *)_prefs.default_scope_key, sizeof(_prefs.default_scope_key));     // 121
+    file.write((uint8_t *)&_prefs.gps_cycle, sizeof(_prefs.gps_cycle));                     // 137
+    file.write((uint8_t *)&_prefs.gps_timeout, sizeof(_prefs.gps_timeout));                 // 141
+    file.write((uint8_t *)&_prefs.tracker_interval, sizeof(_prefs.tracker_interval));       // 145
+    file.write((uint8_t *)&_prefs.tracker_channel_idx, sizeof(_prefs.tracker_channel_idx)); // 149
 
     file.close();
   }
 }
+
+#if ENABLE_PRESET_MESSAGES
+// text format, one entry per line:  "c<channel_idx>"  or  "<slot>=<text>"
+void DataStore::loadPresets(PresetMessages& presets) {
+  presets.setDefaults();
+  File file = openRead(_fs, "/presets");
+  if (file) {
+    char line[MAX_PRESET_MSG_LEN + 8];
+    bool have_any = false;
+    while (file.available()) {
+      int n = file.readBytesUntil('\n', line, sizeof(line) - 1);
+      line[n] = 0;
+      if (n > 0 && line[n-1] == '\r') line[n-1] = 0;
+      if (line[0] == 'c') {
+        presets.channel_idx = atoi(&line[1]);
+      } else if (line[0] >= '0' && line[0] <= '9') {
+        char *sep = strchr(line, '=');
+        if (sep) {
+          int idx = atoi(line);
+          if (idx >= 0 && idx < MAX_PRESET_MSGS) {
+            if (!have_any) {  // file overrides defaults entirely
+              memset(presets.msgs, 0, sizeof(presets.msgs));
+              have_any = true;
+            }
+            strncpy(presets.msgs[idx], sep + 1, MAX_PRESET_MSG_LEN);
+            presets.msgs[idx][MAX_PRESET_MSG_LEN] = 0;
+          }
+        }
+      }
+    }
+    file.close();
+  }
+}
+
+void DataStore::savePresets(const PresetMessages& presets) {
+  File file = openWrite(_fs, "/presets");
+  if (file) {
+    char line[MAX_PRESET_MSG_LEN + 8];
+    sprintf(line, "c%d\n", (int)presets.channel_idx);
+    file.write((uint8_t *)line, strlen(line));
+    for (int i = 0; i < MAX_PRESET_MSGS; i++) {
+      if (presets.msgs[i][0]) {
+        sprintf(line, "%d=%s\n", i, presets.msgs[i]);
+        file.write((uint8_t *)line, strlen(line));
+      }
+    }
+    file.close();
+  }
+}
+#endif
 
 void DataStore::loadContacts(DataStoreHost* host) {
 File file = openRead(_getContactsChannelsFS(), "/contacts3");

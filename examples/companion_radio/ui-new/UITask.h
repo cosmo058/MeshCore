@@ -51,6 +51,13 @@ class UITask : public AbstractUITask {
   UIScreen* splash;
   UIScreen* home;
   UIScreen* msg_preview;
+#if ENABLE_PRESET_MESSAGES
+  UIScreen* preset_screen;
+#endif
+#if ENV_INCLUDE_GPS == 1
+  UIScreen* gps_screen;
+  UIScreen* tracker_screen;
+#endif
   UIScreen* curr;
 
   void userLedHandler();
@@ -73,6 +80,9 @@ public:
   void begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs);
 
   void gotoHomeScreen() { setCurrScreen(home); }
+#if ENABLE_PRESET_MESSAGES
+  void gotoPresetScreen();
+#endif
   void showAlert(const char* text, int duration_millis);
   int  getMsgCount() const { return _msgcount; }
   bool hasDisplay() const { return _display != NULL; }
@@ -89,6 +99,12 @@ public:
   void toggleBuzzer();
   bool getGPSState();
   void toggleGPS();
+#if ENV_INCLUDE_GPS == 1
+  void gotoGPSScreen();
+  void gotoTrackerScreen();
+  void setGPSCycle(uint32_t secs);
+  void setGPSTimeout(uint32_t secs);
+#endif
 
 
   // from AbstractUITask

@@ -22,11 +22,20 @@ protected:
   bool     gps_detected = false;
   bool     gps_active = false;
   uint32_t gps_update_interval_sec = 1;
+  uint32_t gps_cycle_sec = 0;          // duty-cycle: seconds GPS sleeps between fixes (0 = always on)
+  uint32_t gps_fix_timeout_sec = 120;  // duty-cycle: max seconds to wait for a fix per wake
+  bool     gps_duty_sleeping = false;
+  unsigned long gps_duty_next_wake = 0;
+  unsigned long gps_duty_deadline = 0;
+  unsigned long gps_wake_time = 0;     // millis() of the last GPS power-up
+  unsigned long last_fix_update = 0;   // millis() of the most recent stored fix
 
   #if ENV_INCLUDE_GPS
   LocationProvider* _location;
   void start_gps();
   void stop_gps();
+  void gps_hw_wake();
+  void gps_hw_sleep();
   void initBasicGPS();
   #ifdef RAK_BOARD
   void rakGPSInit();
@@ -38,6 +47,10 @@ public:
   #if ENV_INCLUDE_GPS
   EnvironmentSensorManager(LocationProvider &location): _location(&location){};
   LocationProvider* getLocationProvider() { return _location; }
+  bool requestGpsFix();   // wake the GPS now if duty-sleeping; false if GPS disabled
+  bool hasFixSince(unsigned long t) const {   // was a fix stored at/after time t?
+    return last_fix_update != 0 && (long)(last_fix_update - t) >= 0;
+  }
   #else
   EnvironmentSensorManager(){};
   #endif

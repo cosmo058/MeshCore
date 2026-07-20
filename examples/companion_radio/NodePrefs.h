@@ -27,6 +27,10 @@ struct NodePrefs {  // persisted to file
   uint8_t  buzzer_quiet;
   uint8_t  gps_enabled;      // GPS enabled flag (0=disabled, 1=enabled)
   uint32_t gps_interval;     // GPS read interval in seconds
+  uint32_t gps_cycle;        // GPS duty-cycle sleep time between fixes in seconds (0=always on)
+  uint32_t gps_timeout;      // GPS duty-cycle max wait for a fix per wake, in seconds
+  uint32_t tracker_interval; // tracker mode: seconds between position reports
+  uint8_t  tracker_channel_idx; // tracker mode: group channel to report to
   uint8_t autoadd_config;    // bitmask for auto-add contacts config
   uint8_t rx_boosted_gain; // SX126x RX boosted gain mode (0=power saving, 1=boosted)
   uint8_t client_repeat;

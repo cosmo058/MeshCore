@@ -878,6 +878,10 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
   _prefs.tx_power_dbm = LORA_TX_POWER;
   _prefs.gps_enabled = 0;       // GPS disabled by default
   _prefs.gps_interval = 0;      // No automatic GPS updates by default
+  _prefs.gps_cycle = 0;         // GPS duty-cycle off by default (always on when enabled)
+  _prefs.gps_timeout = 120;     // wait up to 2 mins for a fix per duty-cycle wake
+  _prefs.tracker_interval = 300; // tracker mode: report every 5 mins by default
+  _prefs.tracker_channel_idx = 0; // tracker mode: report to Public by default
   //_prefs.rx_delay_base = 10.0f;  enable once new algo fixed
 #if defined(USE_SX1262) || defined(USE_SX1268)
 #ifdef SX126X_RX_BOOSTED_GAIN
@@ -935,6 +939,10 @@ void MyMesh::begin(bool has_display) {
   _prefs.tx_power_dbm = constrain(_prefs.tx_power_dbm, -9, MAX_LORA_TX_POWER);
   _prefs.gps_enabled = constrain(_prefs.gps_enabled, 0, 1);  // Ensure boolean 0 or 1
   _prefs.gps_interval = constrain(_prefs.gps_interval, 0, 86400);  // Max 24 hours
+  _prefs.gps_cycle = constrain(_prefs.gps_cycle, 0, 86400);  // Max 24 hours
+  _prefs.gps_timeout = constrain(_prefs.gps_timeout, 5, 600);
+  _prefs.tracker_interval = constrain(_prefs.tracker_interval, 60, 86400);
+  if (_prefs.tracker_channel_idx >= MAX_GROUP_CHANNELS) _prefs.tracker_channel_idx = 0;
 
 #ifdef BLE_PIN_CODE // 123456 by default
   if (_prefs.ble_pin == 0) {
@@ -960,6 +968,10 @@ void MyMesh::begin(bool has_display) {
   bootstrapRTCfromContacts();
   addChannel("Public", PUBLIC_GROUP_PSK); // pre-configure Andy's public channel
   _store->loadChannels(this);
+
+#if ENABLE_PRESET_MESSAGES
+  _store->loadPresets(presets);
+#endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
@@ -1812,6 +1824,14 @@ void MyMesh::handleCmdFrame(size_t len) {
           uint32_t interval_seconds = atoi(np);
           _prefs.gps_interval = constrain(interval_seconds, 0, 86400);
           savePrefs();
+        } else if (strcmp(sp, "gps_cycle") == 0) {
+          uint32_t cycle_seconds = atoi(np);
+          _prefs.gps_cycle = constrain(cycle_seconds, 0, 86400);
+          savePrefs();
+        } else if (strcmp(sp, "gps_timeout") == 0) {
+          uint32_t timeout_seconds = atoi(np);
+          _prefs.gps_timeout = constrain(timeout_seconds, 5, 600);
+          savePrefs();
         }
         #endif
         writeOKFrame();
@@ -2000,6 +2020,55 @@ void MyMesh::saveContacts() {
   _store->saveContacts(this, save_filter);
 }
 
+#if ENABLE_PRESET_MESSAGES
+bool MyMesh::sendPresetMessage(int idx, int channel_idx) {
+  if (idx < 0 || idx >= MAX_PRESET_MSGS || !presets.msgs[idx][0]) return false;
+  ChannelDetails channel;
+  if (!getChannel(channel_idx, channel) || !channel.name[0]) return false;
+  uint32_t timestamp = getRTCClock()->getCurrentTimeUnique();
+  return sendGroupMessage(timestamp, channel.channel, _prefs.node_name, presets.msgs[idx], strlen(presets.msgs[idx]));
+}
+#endif
+
+#if ENV_INCLUDE_GPS == 1
+void MyMesh::setTrackerActive(bool on) {
+  tracker_active = on;
+  tracker_fix_pending = false;
+  if (on) {
+    next_tracker_send = 0;   // send first report on next loop
+  }
+}
+
+#ifndef BATT_MIN_MILLIVOLTS
+  #define BATT_MIN_MILLIVOLTS 3000
+#endif
+#ifndef BATT_MAX_MILLIVOLTS
+  #define BATT_MAX_MILLIVOLTS 4200
+#endif
+
+bool MyMesh::sendTrackerReport() {
+  if (sensors.node_lat == 0 && sensors.node_lon == 0) return false;  // no fix yet
+  ChannelDetails channel;
+  if (!getChannel(_prefs.tracker_channel_idx, channel) || !channel.name[0]) return false;
+  char text[80];
+  int len = sprintf(text, "loc: %.5f,%.5f", sensors.node_lat, sensors.node_lon);
+  uint16_t mv = board.getBattMilliVolts();
+  if (mv > 0) {
+    int pct = ((int)mv - BATT_MIN_MILLIVOLTS) * 100 / (BATT_MAX_MILLIVOLTS - BATT_MIN_MILLIVOLTS);
+    pct = constrain(pct, 0, 100);
+    len += sprintf(&text[len], " batt: %d%%", pct);
+  }
+  return sendGroupMessage(getRTCClock()->getCurrentTimeUnique(), channel.channel,
+                          _prefs.node_name, text, len);
+}
+#endif
+
+void MyMesh::setTxPowerDbm(int8_t dbm) {
+  _prefs.tx_power_dbm = constrain(dbm, -9, MAX_LORA_TX_POWER);
+  radio_driver.setTxPower(_prefs.tx_power_dbm);
+  savePrefs();
+}
+
 void MyMesh::enterCLIRescue() {
   _cli_rescue = true;
   cli_command[0] = 0;
@@ -2032,6 +2101,40 @@ void MyMesh::checkCLIRescueCmd() {
       } else {
         Serial.printf("  Error: unknown config: %s\n", config);
       }
+#if ENABLE_PRESET_MESSAGES
+    } else if (strcmp(cli_command, "presets") == 0) {
+      Serial.printf("  preset channel: %d\n", (int)presets.channel_idx);
+      for (int i = 0; i < MAX_PRESET_MSGS; i++) {
+        if (presets.msgs[i][0]) {
+          Serial.printf("  preset %d: %s\n", i, presets.msgs[i]);
+        }
+      }
+    } else if (memcmp(cli_command, "preset.ch ", 10) == 0) {
+      int ch = atoi(&cli_command[10]);
+      if (ch >= 0 && ch < 256) {
+        presets.channel_idx = ch;
+        savePresets();
+        Serial.printf("  > presets now sent to channel %d\n", ch);
+      } else {
+        Serial.println("  Error: invalid channel idx");
+      }
+    } else if (memcmp(cli_command, "preset ", 7) == 0) {
+      // "preset <n> <text>" sets slot n, "preset <n>" clears it
+      const char* args = &cli_command[7];
+      int idx = atoi(args);
+      const char* text = strchr(args, ' ');
+      if (idx < 0 || idx >= MAX_PRESET_MSGS || (args[0] < '0' || args[0] > '9')) {
+        Serial.printf("  Error: slot must be 0..%d\n", MAX_PRESET_MSGS - 1);
+      } else if (text == NULL || text[1] == 0) {
+        presets.msgs[idx][0] = 0;
+        savePresets();
+        Serial.printf("  > preset %d cleared\n", idx);
+      } else {
+        StrHelper::strncpy(presets.msgs[idx], text + 1, sizeof(presets.msgs[idx]));
+        savePresets();
+        Serial.printf("  > preset %d: %s\n", idx, presets.msgs[idx]);
+      }
+#endif
     } else if (strcmp(cli_command, "rebuild") == 0) {
       bool success = _store->formatFileSystem();
       if (success) {
@@ -2227,6 +2330,26 @@ void MyMesh::loop() {
     saveContacts();
     dirty_contacts_expiry = 0;
   }
+
+#if ENV_INCLUDE_GPS == 1
+  if (tracker_active && millis() > next_tracker_send) {
+    if (!tracker_fix_pending) {
+      // report due: wake the GPS (if duty-sleeping) and wait for a fix newer than now
+      tracker_fix_request_time = millis();
+      sensors.requestGpsFix();
+      tracker_fix_pending = true;
+    }
+    if (sensors.hasFixSince(tracker_fix_request_time)) {
+      sendTrackerReport();   // fresh fix
+      tracker_fix_pending = false;
+      next_tracker_send = millis() + _prefs.tracker_interval * 1000UL;
+    } else if (millis() > tracker_fix_request_time + _prefs.gps_timeout * 1000UL) {
+      sendTrackerReport();   // couldn't get a fresh fix in time: report last known position
+      tracker_fix_pending = false;
+      next_tracker_send = millis() + _prefs.tracker_interval * 1000UL;
+    }
+  }
+#endif
 
 #ifdef DISPLAY_CLASS
   if (_ui) _ui->setHasConnection(_serial->isConnected());

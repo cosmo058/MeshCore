@@ -51,29 +51,45 @@ public:
     dismiss_after = millis() + BOOT_SCREEN_MILLIS;
   }
 
+  static void fillCircle(DisplayDriver& display, int cx, int cy, int r) {
+    for (int dy = -r; dy <= r; dy++) {
+      int span = (int)sqrtf((float)(r * r - dy * dy));
+      display.fillRect(cx - span, cy + dy, span * 2 + 1, 1);
+    }
+  }
+
   int render(DisplayDriver& display) override {
-    // meshcore logo
+    int cx = display.width() / 2, cy = display.height() / 2;
+    const int R = 11;         // planet radius
+    const int A = 30, B = 9;  // orbit semi-axes (tilted ellipse)
+
+    display.setColor(DisplayDriver::LIGHT);
+    display.setTextSize(1);
+    display.drawTextCentered(cx, 2, "MeshCore");
+
+    // moon position on its orbit (one revolution every 2.4 s)
+    float th = (millis() % 2400) * (2.0f * PI / 2400.0f);
+    int mx = cx + (int)(A * cosf(th));
+    int my = cy + (int)(B * sinf(th));
+    bool near_side = sinf(th) > 0;
+
     display.setColor(DisplayDriver::BLUE);
-    int logoWidth = 128;
-    display.drawXbm((display.width() - logoWidth) / 2, 3, meshcore_logo, logoWidth, 13);
+    if (!near_side) fillCircle(display, mx, my, 2);  // moon on far side: planet occludes it
+    fillCircle(display, cx, cy, R);
 
-    // meshcore website
-    const char* website = "https://meshcore.io";
+    // surface detail
+    display.setColor(DisplayDriver::DARK);
+    display.fillRect(cx - 5, cy - 4, 4, 2);
+    display.fillRect(cx + 2, cy + 1, 3, 2);
+    display.fillRect(cx - 2, cy + 4, 2, 1);
+
+    display.setColor(DisplayDriver::BLUE);
+    if (near_side) fillCircle(display, mx, my, 2);
+
     display.setColor(DisplayDriver::LIGHT);
-    display.setTextSize(1);
-    uint16_t websiteWidth = display.getTextWidth(website);
-    display.setCursor((display.width() - websiteWidth) / 2, 22);
-    display.print(website);
+    display.drawTextCentered(cx, display.height() - 10, _version_info);
 
-    // version info
-    display.setColor(DisplayDriver::LIGHT);
-    display.setTextSize(1);
-    display.drawTextCentered(display.width()/2, 35, _version_info);
-
-    display.setTextSize(1);
-    display.drawTextCentered(display.width()/2, 48, FIRMWARE_BUILD_DATE);
-
-    return 1000;
+    return display.isEink() ? 1000 : 80;  // ~12 fps animation (no animation on e-ink)
   }
 
   void poll() override {
@@ -83,6 +99,15 @@ public:
   }
 };
 
+#if ENV_INCLUDE_GPS == 1
+static void fmtSecsShort(char* dst, uint32_t s) {
+  if (s == 0) strcpy(dst, "always on");
+  else if (s < 60) sprintf(dst, "%us", s);
+  else if (s < 3600) sprintf(dst, "%um", s / 60);
+  else sprintf(dst, "%uh", s / 3600);
+}
+#endif
+
 class HomeScreen : public UIScreen {
   enum HomePage {
     FIRST,
@@ -90,8 +115,12 @@ class HomeScreen : public UIScreen {
     RADIO,
     BLUETOOTH,
     ADVERT,
+#if ENABLE_PRESET_MESSAGES
+    PRESETS,
+#endif
 #if ENV_INCLUDE_GPS == 1
     GPS,
+    TRACKER,
 #endif
 #if UI_SENSORS_PAGE == 1
     SENSORS,
@@ -273,7 +302,7 @@ public:
 
       // tx power,  noise floor
       display.setCursor(0, 42);
-      sprintf(tmp, "TX: %ddBm", _node_prefs->tx_power_dbm);
+      sprintf(tmp, "TX: %ddBm  <chg>", _node_prefs->tx_power_dbm);
       display.print(tmp);
       display.setCursor(0, 53);
       sprintf(tmp, "Noise floor: %d", radio_driver.getNoiseFloor());
@@ -289,6 +318,15 @@ public:
       display.setColor(DisplayDriver::GREEN);
       display.drawXbm((display.width() - 32) / 2, 18, advert_icon, 32, 32);
       display.drawTextCentered(display.width() / 2, 64 - 11, "advert: " PRESS_LABEL);
+#if ENABLE_PRESET_MESSAGES
+    } else if (_page == HomePage::PRESETS) {
+      display.setColor(DisplayDriver::YELLOW);
+      display.setTextSize(1);
+      display.drawTextCentered(display.width() / 2, 24, "Preset messages");
+      sprintf(tmp, "%d stored", the_mesh.presets.count());
+      display.drawTextCentered(display.width() / 2, 36, tmp);
+      display.drawTextCentered(display.width() / 2, 64 - 11, "open: " PRESS_LABEL);
+#endif
 #if ENV_INCLUDE_GPS == 1
     } else if (_page == HomePage::GPS) {
       LocationProvider* nmea = sensors.getLocationProvider();
@@ -327,6 +365,21 @@ public:
         display.drawTextRightAlign(display.width()-1, y, buf);
         y = y + 12;
       }
+    } else if (_page == HomePage::TRACKER) {
+      display.setColor(DisplayDriver::YELLOW);
+      display.setTextSize(2);
+      display.drawTextCentered(display.width() / 2, 20, the_mesh.isTrackerActive() ? "TRK ON" : "TRK off");
+      display.setTextSize(1);
+      ChannelDetails ch;
+      if (the_mesh.getChannelByIdx(_node_prefs->tracker_channel_idx, ch) && ch.name[0]) {
+        char secs[16], filtered[sizeof(ch.name)];
+        display.translateUTF8ToBlocks(filtered, ch.name, sizeof(filtered));
+        fmtSecsShort(secs, _node_prefs->tracker_interval);
+        snprintf(tmp, sizeof(tmp), "to %s every %s", filtered, secs);
+        display.drawTextCentered(display.width() / 2, 41, tmp);
+      }
+      display.setColor(DisplayDriver::GREEN);
+      display.drawTextCentered(display.width() / 2, 64 - 11, "setup: " PRESS_LABEL);
 #endif
 #if UI_SENSORS_PAGE == 1
     } else if (_page == HomePage::SENSORS) {
@@ -425,6 +478,20 @@ public:
       }
       return true;
     }
+    if (c == KEY_ENTER && _page == HomePage::RADIO) {
+      // cycle TX power through preset steps
+      static const int8_t TX_STEPS[] = { 2, 5, 10, 14, 17, 20, 22 };
+      int8_t cur = _node_prefs->tx_power_dbm;
+      int8_t next = TX_STEPS[0];   // wraps to lowest when past the max step
+      for (unsigned int i = 0; i < sizeof(TX_STEPS); i++) {
+        if (TX_STEPS[i] > cur && TX_STEPS[i] <= MAX_LORA_TX_POWER) { next = TX_STEPS[i]; break; }
+      }
+      the_mesh.setTxPowerDbm(next);
+      char msg[24];
+      sprintf(msg, "TX power: %ddBm", _node_prefs->tx_power_dbm);
+      _task->showAlert(msg, 1000);
+      return true;
+    }
     if (c == KEY_ENTER && _page == HomePage::BLUETOOTH) {
       if (_task->isSerialEnabled()) {  // toggle Bluetooth on/off
         _task->disableSerial();
@@ -442,9 +509,19 @@ public:
       }
       return true;
     }
+#if ENABLE_PRESET_MESSAGES
+    if (c == KEY_ENTER && _page == HomePage::PRESETS) {
+      _task->gotoPresetScreen();
+      return true;
+    }
+#endif
 #if ENV_INCLUDE_GPS == 1
     if (c == KEY_ENTER && _page == HomePage::GPS) {
-      _task->toggleGPS();
+      _task->gotoGPSScreen();
+      return true;
+    }
+    if (c == KEY_ENTER && _page == HomePage::TRACKER) {
+      _task->gotoTrackerScreen();
       return true;
     }
 #endif
@@ -462,6 +539,315 @@ public:
     return false;
   }
 };
+
+#if ENV_INCLUDE_GPS == 1
+// one-button flow: click = next row, long press = change value / toggle, last row goes back
+class GPSScreen : public UIScreen {
+  UITask* _task;
+  NodePrefs* _prefs;
+  int _sel;   // 0=on/off, 1=cycle, 2=timeout, 3=back
+
+  enum { NUM_ROWS = 4 };
+
+public:
+  GPSScreen(UITask* task, NodePrefs* prefs) : _task(task), _prefs(prefs), _sel(0) { }
+
+  void reset() { _sel = 0; }
+
+  int render(DisplayDriver& display) override {
+    char val[16];
+    display.setTextSize(1);
+    display.setColor(DisplayDriver::GREEN);
+    display.setCursor(0, 0);
+    display.print("GPS settings");
+    display.drawRect(0, 11, display.width(), 1);  // horiz line
+
+    const char* labels[NUM_ROWS] = { "GPS", "Fix every", "Fix timeout", "< Back >" };
+    int y = 14;
+    for (int i = 0; i < NUM_ROWS; i++, y += 12) {
+      display.setColor(i == _sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+      display.setCursor(0, y);
+      display.print(i == _sel ? ">" : " ");
+      display.setCursor(8, y);
+      display.print(labels[i]);
+
+      val[0] = 0;
+      if (i == 0) {
+        strcpy(val, _task->getGPSState() ? "on" : "off");
+      } else if (i == 1) {
+        fmtSecsShort(val, _prefs->gps_cycle);
+      } else if (i == 2) {
+        fmtSecsShort(val, _prefs->gps_timeout);
+      }
+      if (val[0]) {
+        display.setCursor(display.width() - display.getTextWidth(val) - 1, y);
+        display.print(val);
+      }
+    }
+    return 2000;
+  }
+
+  bool handleInput(char c) override {
+    if (c == KEY_NEXT || c == KEY_RIGHT) {
+      _sel = (_sel + 1) % NUM_ROWS;
+      return true;
+    }
+    if (c == KEY_PREV || c == KEY_LEFT) {
+      _sel = (_sel + NUM_ROWS - 1) % NUM_ROWS;
+      return true;
+    }
+    if (c == KEY_ENTER) {
+      if (_sel == 0) {
+        _task->toggleGPS();
+      } else if (_sel == 1) {
+        // step duty-cycle: always on -> 1m -> 5m -> 10m -> 30m -> 1h -> 6h -> wrap
+        static const uint32_t CYCLE_STEPS[] = { 0, 60, 300, 600, 1800, 3600, 21600 };
+        uint32_t cur = _prefs->gps_cycle, next = CYCLE_STEPS[0];
+        for (unsigned int i = 0; i < sizeof(CYCLE_STEPS)/sizeof(CYCLE_STEPS[0]); i++) {
+          if (CYCLE_STEPS[i] > cur) { next = CYCLE_STEPS[i]; break; }
+        }
+        _task->setGPSCycle(next);
+      } else if (_sel == 2) {
+        // step fix timeout: 30s -> 1m -> 2m -> 5m -> 10m -> wrap
+        static const uint32_t TIMEOUT_STEPS[] = { 30, 60, 120, 300, 600 };
+        uint32_t cur = _prefs->gps_timeout, next = TIMEOUT_STEPS[0];
+        for (unsigned int i = 0; i < sizeof(TIMEOUT_STEPS)/sizeof(TIMEOUT_STEPS[0]); i++) {
+          if (TIMEOUT_STEPS[i] > cur) { next = TIMEOUT_STEPS[i]; break; }
+        }
+        _task->setGPSTimeout(next);
+      } else {
+        _task->gotoHomeScreen();
+      }
+      return true;
+    }
+    return false;
+  }
+};
+#endif
+
+#if ENV_INCLUDE_GPS == 1
+// one-button flow: click = next row, long press = toggle/step value, last row goes back
+class TrackerScreen : public UIScreen {
+  UITask* _task;
+  NodePrefs* _prefs;
+  int _sel;   // 0=on/off, 1=channel, 2=interval, 3=back
+
+  enum { NUM_ROWS = 4 };
+
+  void stepChannel() {
+    // advance to the next configured channel, wrapping
+    ChannelDetails ch;
+    int cur = _prefs->tracker_channel_idx;
+    for (int i = 1; i <= MAX_GROUP_CHANNELS; i++) {
+      int idx = (cur + i) % MAX_GROUP_CHANNELS;
+      if (the_mesh.getChannelByIdx(idx, ch) && ch.name[0]) {
+        _prefs->tracker_channel_idx = idx;
+        break;
+      }
+    }
+    the_mesh.savePrefs();
+  }
+
+public:
+  TrackerScreen(UITask* task, NodePrefs* prefs) : _task(task), _prefs(prefs), _sel(0) { }
+
+  void reset() { _sel = 0; }
+
+  int render(DisplayDriver& display) override {
+    char val[36];
+    display.setTextSize(1);
+    display.setColor(DisplayDriver::GREEN);
+    display.setCursor(0, 0);
+    display.print("Tracker mode");
+    display.drawRect(0, 11, display.width(), 1);  // horiz line
+
+    const char* labels[NUM_ROWS] = { "Tracker", "Channel", "Every", "< Back >" };
+    int y = 14;
+    for (int i = 0; i < NUM_ROWS; i++, y += 12) {
+      display.setColor(i == _sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+      display.setCursor(0, y);
+      display.print(i == _sel ? ">" : " ");
+      display.setCursor(8, y);
+      display.print(labels[i]);
+
+      val[0] = 0;
+      if (i == 0) {
+        strcpy(val, the_mesh.isTrackerActive() ? "on" : "off");
+      } else if (i == 1) {
+        ChannelDetails ch;
+        if (the_mesh.getChannelByIdx(_prefs->tracker_channel_idx, ch) && ch.name[0]) {
+          display.translateUTF8ToBlocks(val, ch.name, sizeof(val));
+        } else {
+          strcpy(val, "?");
+        }
+      } else if (i == 2) {
+        fmtSecsShort(val, _prefs->tracker_interval);
+      }
+      if (val[0]) {
+        display.setCursor(display.width() - display.getTextWidth(val) - 1, y);
+        display.print(val);
+      }
+    }
+    return 2000;
+  }
+
+  bool handleInput(char c) override {
+    if (c == KEY_NEXT || c == KEY_RIGHT) {
+      _sel = (_sel + 1) % NUM_ROWS;
+      return true;
+    }
+    if (c == KEY_PREV || c == KEY_LEFT) {
+      _sel = (_sel + NUM_ROWS - 1) % NUM_ROWS;
+      return true;
+    }
+    if (c == KEY_ENTER) {
+      if (_sel == 0) {
+        if (the_mesh.isTrackerActive()) {
+          the_mesh.setTrackerActive(false);
+          _task->showAlert("Tracker stopped", 900);
+        } else {
+          if (!_task->getGPSState()) _task->toggleGPS();  // tracker needs the GPS running
+          the_mesh.setTrackerActive(true);
+          _task->showAlert("Tracker started", 900);
+        }
+      } else if (_sel == 1) {
+        stepChannel();
+      } else if (_sel == 2) {
+        // step report interval: 1m -> 2m -> 5m -> 10m -> 15m -> 30m -> 1h -> wrap
+        static const uint32_t INTERVAL_STEPS[] = { 60, 120, 300, 600, 900, 1800, 3600 };
+        uint32_t cur = _prefs->tracker_interval, next = INTERVAL_STEPS[0];
+        for (unsigned int i = 0; i < sizeof(INTERVAL_STEPS)/sizeof(INTERVAL_STEPS[0]); i++) {
+          if (INTERVAL_STEPS[i] > cur) { next = INTERVAL_STEPS[i]; break; }
+        }
+        _prefs->tracker_interval = next;
+        the_mesh.savePrefs();
+      } else {
+        _task->gotoHomeScreen();
+      }
+      return true;
+    }
+    return false;
+  }
+};
+#endif
+
+#if ENABLE_PRESET_MESSAGES
+// two-step one-button flow: pick the message, then pick the channel.
+// click = next entry, long press = select/send, last entry cancels/goes back
+class PresetScreen : public UIScreen {
+  enum { PHASE_MSG, PHASE_CHANNEL };
+
+  UITask* _task;
+  int _phase;
+  int _sel;       // selection within current phase (last entry = Cancel/Back)
+  int _msg_idx;   // chosen preset slot
+  uint8_t _valid_ch[MAX_GROUP_CHANNELS];
+  int _num_ch;
+
+  void scanChannels() {
+    _num_ch = 0;
+    ChannelDetails ch;
+    for (int i = 0; i < MAX_GROUP_CHANNELS; i++) {
+      if (the_mesh.getChannelByIdx(i, ch) && ch.name[0]) {
+        _valid_ch[_num_ch++] = i;
+      }
+    }
+  }
+
+public:
+  PresetScreen(UITask* task) : _task(task), _phase(PHASE_MSG), _sel(0), _msg_idx(0), _num_ch(0) { }
+
+  void reset() { _phase = PHASE_MSG; _sel = 0; }
+
+  int render(DisplayDriver& display) override {
+    char tmp[24];
+    int count = (_phase == PHASE_MSG) ? the_mesh.presets.count() : _num_ch;
+    if (_sel > count) _sel = count;
+
+    display.setTextSize(1);
+    display.setColor(DisplayDriver::GREEN);
+    display.setCursor(0, 0);
+    display.print(_phase == PHASE_MSG ? "Send preset" : "Send to:");
+    sprintf(tmp, "%d/%d", _sel + 1, count + 1);
+    display.setCursor(display.width() - display.getTextWidth(tmp) - 2, 0);
+    display.print(tmp);
+    display.drawRect(0, 11, display.width(), 1);  // horiz line
+
+    display.setCursor(0, 16);
+    if (_sel >= count) {
+      display.setColor(DisplayDriver::RED);
+      display.print(_phase == PHASE_MSG ? "< Cancel >" : "< Back >");
+    } else if (_phase == PHASE_MSG) {
+      display.setColor(DisplayDriver::LIGHT);
+      int idx = the_mesh.presets.nthUsed(_sel);
+      char filtered_msg[MAX_PRESET_MSG_LEN + 1];
+      display.translateUTF8ToBlocks(filtered_msg, the_mesh.presets.msgs[idx], sizeof(filtered_msg));
+      display.printWordWrap(filtered_msg, display.width());
+    } else {
+      display.setColor(DisplayDriver::LIGHT);
+      ChannelDetails ch;
+      the_mesh.getChannelByIdx(_valid_ch[_sel], ch);
+      char filtered_name[sizeof(ch.name)];
+      display.translateUTF8ToBlocks(filtered_name, ch.name, sizeof(filtered_name));
+      display.printWordWrap(filtered_name, display.width());
+    }
+
+    display.setColor(DisplayDriver::GREEN);
+    const char* hint;
+    if (_sel >= count) {
+      hint = "back: " PRESS_LABEL;
+    } else if (_phase == PHASE_MSG) {
+      hint = "select: " PRESS_LABEL;
+    } else {
+      hint = "send: " PRESS_LABEL;
+    }
+    display.drawTextCentered(display.width() / 2, 64 - 11, hint);
+    return 2000;
+  }
+
+  bool handleInput(char c) override {
+    int count = (_phase == PHASE_MSG) ? the_mesh.presets.count() : _num_ch;
+    if (c == KEY_NEXT || c == KEY_RIGHT) {
+      _sel = (_sel + 1) % (count + 1);
+      return true;
+    }
+    if (c == KEY_PREV || c == KEY_LEFT) {
+      _sel = (_sel + count) % (count + 1);
+      return true;
+    }
+    if (c == KEY_ENTER) {
+      if (_phase == PHASE_MSG) {
+        if (_sel >= count) {   // Cancel entry
+          _task->gotoHomeScreen();
+          return true;
+        }
+        _msg_idx = the_mesh.presets.nthUsed(_sel);
+        scanChannels();
+        _phase = PHASE_CHANNEL;
+        _sel = 0;
+        for (int i = 0; i < _num_ch; i++) {   // start on the default channel
+          if (_valid_ch[i] == the_mesh.presets.channel_idx) { _sel = i; break; }
+        }
+      } else {
+        if (_sel >= count) {   // Back entry -> return to message pick
+          _phase = PHASE_MSG;
+          _sel = 0;
+          return true;
+        }
+        _task->notify(UIEventType::ack);
+        if (the_mesh.sendPresetMessage(_msg_idx, _valid_ch[_sel])) {
+          _task->showAlert("Sent!", 1000);
+        } else {
+          _task->showAlert("Send failed..", 1000);
+        }
+        _task->gotoHomeScreen();
+      }
+      return true;
+    }
+    return false;
+  }
+};
+#endif
 
 class MsgPreviewScreen : public UIScreen {
   UITask* _task;
@@ -588,8 +974,52 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   splash = new SplashScreen(this);
   home = new HomeScreen(this, &rtc_clock, sensors, node_prefs);
   msg_preview = new MsgPreviewScreen(this, &rtc_clock);
+#if ENABLE_PRESET_MESSAGES
+  preset_screen = new PresetScreen(this);
+#endif
+#if ENV_INCLUDE_GPS == 1
+  gps_screen = new GPSScreen(this, node_prefs);
+  tracker_screen = new TrackerScreen(this, node_prefs);
+#endif
   setCurrScreen(splash);
 }
+
+#if ENV_INCLUDE_GPS == 1
+void UITask::gotoGPSScreen() {
+  ((GPSScreen *)gps_screen)->reset();
+  setCurrScreen(gps_screen);
+}
+
+void UITask::gotoTrackerScreen() {
+  ((TrackerScreen *)tracker_screen)->reset();
+  setCurrScreen(tracker_screen);
+}
+
+void UITask::setGPSCycle(uint32_t secs) {
+  char buf[12];
+  sprintf(buf, "%lu", (unsigned long)secs);
+  if (_sensors != NULL) _sensors->setSettingValue("gps_cycle", buf);
+  _node_prefs->gps_cycle = secs;
+  the_mesh.savePrefs();
+  _next_refresh = 0;
+}
+
+void UITask::setGPSTimeout(uint32_t secs) {
+  char buf[12];
+  sprintf(buf, "%lu", (unsigned long)secs);
+  if (_sensors != NULL) _sensors->setSettingValue("gps_timeout", buf);
+  _node_prefs->gps_timeout = secs;
+  the_mesh.savePrefs();
+  _next_refresh = 0;
+}
+#endif
+
+#if ENABLE_PRESET_MESSAGES
+void UITask::gotoPresetScreen() {
+  ((PresetScreen *)preset_screen)->reset();
+  setCurrScreen(preset_screen);
+}
+#endif
 
 void UITask::showAlert(const char* text, int duration_millis) {
   strcpy(_alert, text);

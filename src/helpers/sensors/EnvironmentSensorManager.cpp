@@ -685,7 +685,7 @@ bool EnvironmentSensorManager::querySensors(uint8_t requester_permissions, Cayen
 int EnvironmentSensorManager::getNumSettings() const {
   int settings = 0;
   #if ENV_INCLUDE_GPS
-    if (gps_detected) settings++;  // only show GPS setting if GPS is detected
+    if (gps_detected) settings += 4;  // gps, gps_interval, gps_cycle, gps_timeout
   #endif
   return settings;
 }
@@ -693,8 +693,11 @@ int EnvironmentSensorManager::getNumSettings() const {
 const char* EnvironmentSensorManager::getSettingName(int i) const {
   int settings = 0;
   #if ENV_INCLUDE_GPS
-    if (gps_detected && i == settings++) {
-      return "gps";
+    if (gps_detected) {
+      if (i == settings++) return "gps";
+      if (i == settings++) return "gps_interval";
+      if (i == settings++) return "gps_cycle";
+      if (i == settings++) return "gps_timeout";
     }
   #endif
   return NULL;
@@ -703,8 +706,12 @@ const char* EnvironmentSensorManager::getSettingName(int i) const {
 const char* EnvironmentSensorManager::getSettingValue(int i) const {
   int settings = 0;
   #if ENV_INCLUDE_GPS
-    if (gps_detected && i == settings++) {
-      return gps_active ? "1" : "0";
+    static char num_buf[3][12];
+    if (gps_detected) {
+      if (i == settings++) return gps_active ? "1" : "0";
+      if (i == settings++) { sprintf(num_buf[0], "%lu", (unsigned long)gps_update_interval_sec); return num_buf[0]; }
+      if (i == settings++) { sprintf(num_buf[1], "%lu", (unsigned long)gps_cycle_sec); return num_buf[1]; }
+      if (i == settings++) { sprintf(num_buf[2], "%lu", (unsigned long)gps_fix_timeout_sec); return num_buf[2]; }
     }
   #endif
   return NULL;
@@ -723,6 +730,24 @@ bool EnvironmentSensorManager::setSettingValue(const char* name, const char* val
   if (strcmp(name, "gps_interval") == 0) {
     uint32_t interval_seconds = atoi(value);
     gps_update_interval_sec = interval_seconds > 0 ? interval_seconds : 1;
+    return true;
+  }
+  if (strcmp(name, "gps_cycle") == 0) {
+    uint32_t cycle_seconds = atoi(value);
+    if (cycle_seconds > 86400) cycle_seconds = 86400;
+    gps_cycle_sec = cycle_seconds;
+    if (gps_cycle_sec == 0) {
+      // leaving duty-cycle mode: make hardware state match the user on/off setting
+      if (gps_active && gps_duty_sleeping) gps_hw_wake();
+      gps_duty_sleeping = false;
+    } else if (gps_active && !gps_duty_sleeping) {
+      gps_duty_deadline = millis() + gps_fix_timeout_sec * 1000UL;
+    }
+    return true;
+  }
+  if (strcmp(name, "gps_timeout") == 0) {
+    uint32_t timeout_seconds = atoi(value);
+    gps_fix_timeout_sec = constrain(timeout_seconds, 5, 600);
     return true;
   }
   #endif
@@ -853,8 +878,14 @@ bool EnvironmentSensorManager::gpsIsAwake(uint8_t ioPin){
 }
 #endif
 
-void EnvironmentSensorManager::start_gps() {
-  gps_active = true;
+// minimum time the GPS must be awake before a reported fix is trusted; guards
+// against stale NMEA parser state right after power-up
+#ifndef GPS_DUTY_MIN_ACQUIRE_MS
+  #define GPS_DUTY_MIN_ACQUIRE_MS 3000
+#endif
+
+void EnvironmentSensorManager::gps_hw_wake() {
+  gps_wake_time = millis();
   #ifdef RAK_WISBLOCK_GPS
     pinMode(gpsResetPin, OUTPUT);
     digitalWrite(gpsResetPin, HIGH);
@@ -869,8 +900,7 @@ void EnvironmentSensorManager::start_gps() {
 #endif
 }
 
-void EnvironmentSensorManager::stop_gps() {
-  gps_active = false;
+void EnvironmentSensorManager::gps_hw_sleep() {
   #ifdef RAK_WISBLOCK_GPS
     pinMode(gpsResetPin, OUTPUT);
     digitalWrite(gpsResetPin, LOW);
@@ -883,6 +913,29 @@ void EnvironmentSensorManager::stop_gps() {
   MESH_DEBUG_PRINTLN("Stop GPS is N/A on this board. Actual GPS state unchanged");
   #endif
 }
+
+bool EnvironmentSensorManager::requestGpsFix() {
+  if (!gps_active) return false;
+  if (gps_cycle_sec > 0 && gps_duty_sleeping) {
+    gps_hw_wake();
+    gps_duty_sleeping = false;
+    gps_duty_deadline = millis() + gps_fix_timeout_sec * 1000UL;
+  }
+  return true;
+}
+
+void EnvironmentSensorManager::start_gps() {
+  gps_active = true;
+  gps_duty_sleeping = false;
+  gps_duty_deadline = millis() + gps_fix_timeout_sec * 1000UL;
+  gps_hw_wake();
+}
+
+void EnvironmentSensorManager::stop_gps() {
+  gps_active = false;
+  gps_duty_sleeping = false;
+  gps_hw_sleep();
+}
 #endif // ENV_INCLUDE_GPS
 
 #if ENV_INCLUDE_GPS || defined(ENV_INCLUDE_BME680_BSEC)
@@ -890,6 +943,38 @@ void EnvironmentSensorManager::loop() {
 
   #if ENV_INCLUDE_GPS
   static long next_gps_update = 0;
+  if (gps_active && gps_cycle_sec > 0) {
+    // duty-cycle mode: GPS sleeps between fixes to save power
+    if (gps_duty_sleeping) {
+      if (millis() > gps_duty_next_wake) {
+        gps_hw_wake();
+        gps_duty_sleeping = false;
+        gps_duty_deadline = millis() + gps_fix_timeout_sec * 1000UL;
+      }
+    } else {
+      _location->loop();
+      bool got_fix;
+      #ifdef RAK_WISBLOCK_GPS
+      got_fix = (i2cGPSFlag || serialGPSFlag) && _location->isValid();
+      #else
+      got_fix = _location->isValid();
+      #endif
+      if (millis() < gps_wake_time + GPS_DUTY_MIN_ACQUIRE_MS) got_fix = false;
+      if (got_fix) {
+        node_lat = ((double)_location->getLatitude())/1000000.;
+        node_lon = ((double)_location->getLongitude())/1000000.;
+        node_altitude = ((double)_location->getAltitude()) / 1000.0;
+        last_fix_update = millis();
+        MESH_DEBUG_PRINTLN("GPS duty: fix %f %f alt %f, sleeping for %u secs", node_lat, node_lon, node_altitude, gps_cycle_sec);
+      }
+      if (got_fix || millis() > gps_duty_deadline) {
+        if (!got_fix) MESH_DEBUG_PRINTLN("GPS duty: no fix within timeout, sleeping for %u secs", gps_cycle_sec);
+        gps_hw_sleep();
+        gps_duty_sleeping = true;
+        gps_duty_next_wake = millis() + gps_cycle_sec * 1000UL;
+      }
+    }
+  } else {
   if (gps_active) {
     _location->loop();
   }
@@ -902,6 +987,7 @@ void EnvironmentSensorManager::loop() {
       node_lon = ((double)_location->getLongitude())/1000000.;
       MESH_DEBUG_PRINTLN("lat %f lon %f", node_lat, node_lon);
       node_altitude = ((double)_location->getAltitude()) / 1000.0;
+      last_fix_update = millis();
       MESH_DEBUG_PRINTLN("lat %f lon %f alt %f", node_lat, node_lon, node_altitude);
     }
     #else
@@ -910,11 +996,13 @@ void EnvironmentSensorManager::loop() {
       node_lon = ((double)_location->getLongitude())/1000000.;
       MESH_DEBUG_PRINTLN("lat %f lon %f", node_lat, node_lon);
       node_altitude = ((double)_location->getAltitude()) / 1000.0;
+      last_fix_update = millis();
       MESH_DEBUG_PRINTLN("lat %f lon %f alt %f", node_lat, node_lon, node_altitude);
     }
     #endif
     }
     next_gps_update = millis() + (gps_update_interval_sec * 1000);
+  }
   }
   #endif
   #if ENV_INCLUDE_BME680_BSEC
