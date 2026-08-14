@@ -1284,12 +1284,43 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
   }
 }
 
+#if ENV_INCLUDE_GPS == 1
+#ifndef GPS_SYNC_TIMEOUT_MILLIS
+  #define GPS_SYNC_TIMEOUT_MILLIS  120000   // give up waiting for a fix after 2 minutes
+#endif
+
+void MyMesh::tickGpsSync() {
+  if (!_prefs.gps_enabled || _prefs.gps_interval == 0) return;   // duty-cycling not requested
+
+  LocationProvider* loc = sensors.getLocationProvider();
+  if (loc == NULL) return;
+
+  if (gps_syncing) {
+    if (!loc->waitingTimeSync() || millisHasNowPassed(gps_sync_deadline)) {
+      // got our sync (or gave up waiting) -- power back down until the next scheduled wake
+      sensors.setSettingValue("gps", "0");
+      gps_syncing = false;
+      next_gps_wake = futureMillis((int)(_prefs.gps_interval * 1000UL));
+    }
+  } else if (millisHasNowPassed(next_gps_wake)) {
+    sensors.setSettingValue("gps", "1");
+    loc->syncTime();   // request a fresh time sync
+    gps_syncing = true;
+    gps_sync_deadline = futureMillis(GPS_SYNC_TIMEOUT_MILLIS);
+  }
+}
+#endif
+
 void MyMesh::loop() {
 #ifdef WITH_BRIDGE
   bridge.loop();
 #endif
 
   mesh::Mesh::loop();
+
+#if ENV_INCLUDE_GPS == 1
+  tickGpsSync();
+#endif
 
   if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
     mesh::Packet *pkt = createSelfAdvert();

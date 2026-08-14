@@ -162,9 +162,23 @@ protected:
   }
 
 #if ENV_INCLUDE_GPS == 1
+  bool gps_syncing = false;
+  unsigned long next_gps_wake = 0;
+  unsigned long gps_sync_deadline = 0;
+
   void applyGpsPrefs() {
-    sensors.setSettingValue("gps", _prefs.gps_enabled?"1":"0");
+    if (_prefs.gps_enabled && _prefs.gps_interval > 0) {
+      // duty-cycled mode: tickGpsSync() owns GPS power, starting with an immediate sync
+      sensors.setSettingValue("gps", "0");
+      next_gps_wake = 0;
+    } else {
+      sensors.setSettingValue("gps", _prefs.gps_enabled ? "1" : "0");
+    }
   }
+
+  // Wakes GPS periodically (every gps_interval seconds) just long enough to get a time
+  // sync, then powers it back down, instead of leaving it powered continuously.
+  void tickGpsSync();
 #endif
 
   mesh::DispatcherAction onRecvPacket(mesh::Packet* pkt) override;
