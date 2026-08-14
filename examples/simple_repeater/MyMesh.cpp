@@ -18,6 +18,9 @@
 #ifndef LORA_TX_POWER
   #define LORA_TX_POWER 20
 #endif
+#ifndef MAX_LORA_TX_POWER
+  #define MAX_LORA_TX_POWER LORA_TX_POWER
+#endif
 
 #ifndef ADVERT_NAME
   #define ADVERT_NAME "repeater"
@@ -976,7 +979,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  radio_driver.setTxPower(_prefs.tx_power_dbm);
+  setTxPower(_prefs.tx_power_dbm);   // clamped to this board's PA-aware max
 
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
@@ -1074,6 +1077,8 @@ void MyMesh::dumpLogFile() {
 }
 
 void MyMesh::setTxPower(int8_t power_dbm) {
+  power_dbm = constrain(power_dbm, -9, MAX_LORA_TX_POWER);   // clamp to board's PA-aware max
+  _prefs.tx_power_dbm = power_dbm;
   radio_driver.setTxPower(power_dbm);
 }
 
