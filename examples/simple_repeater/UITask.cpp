@@ -91,22 +91,60 @@ void UITask::renderCurrScreen() {
     uint16_t poffWidth = _display->getTextWidth(poweroff_string);
     _display->setCursor((_display->width() - poffWidth) / 2, 48);
     _display->drawTextCentered(_display->width()/2, 48, poweroff_string);
+  } else if (_page == 0) {
+    renderInfoPage(tmp);
   } else {
-    _display->setCursor(0, 0);
-    _display->setTextSize(1);
-    _display->setColor(UIColor::primary_txt);
-    _display->print(_node_prefs->node_name);
-
-    // freq / sf
-    _display->setCursor(0, 20);
-    sprintf(tmp, "FREQ: %06.3f SF%d", _node_prefs->freq, _node_prefs->sf);
-    _display->print(tmp);
-
-    // bw / cr
-    _display->setCursor(0, 30);
-    sprintf(tmp, "BW: %03.2f CR: %d", _node_prefs->bw, _node_prefs->cr);
-    _display->print(tmp);
+    renderStatsPage(tmp);
   }
+}
+
+void UITask::renderInfoPage(char* tmp) {
+  _display->setCursor(0, 0);
+  _display->setTextSize(1);
+  _display->setColor(UIColor::primary_txt);
+  _display->print(_node_prefs->node_name);
+
+  // freq / sf
+  _display->setCursor(0, 20);
+  sprintf(tmp, "FREQ: %06.3f SF%d", _node_prefs->freq, _node_prefs->sf);
+  _display->print(tmp);
+
+  // bw / cr
+  _display->setCursor(0, 30);
+  sprintf(tmp, "BW: %03.2f CR: %d", _node_prefs->bw, _node_prefs->cr);
+  _display->print(tmp);
+
+  // battery
+#ifndef BATT_MIN_MILLIVOLTS
+  #define BATT_MIN_MILLIVOLTS 3000
+#endif
+#ifndef BATT_MAX_MILLIVOLTS
+  #define BATT_MAX_MILLIVOLTS 4200
+#endif
+  int batt_pct = ((int)_batt_mv - BATT_MIN_MILLIVOLTS) * 100 / (BATT_MAX_MILLIVOLTS - BATT_MIN_MILLIVOLTS);
+  batt_pct = constrain(batt_pct, 0, 100);
+  _display->setCursor(0, 40);
+  sprintf(tmp, "BATT: %d%% %.2fV", batt_pct, _batt_mv / 1000.0f);
+  _display->print(tmp);
+}
+
+void UITask::renderStatsPage(char* tmp) {
+  _display->setCursor(0, 0);
+  _display->setTextSize(1);
+  _display->setColor(UIColor::primary_txt);
+  _display->print("Traffic");
+
+  _display->setCursor(0, 20);
+  sprintf(tmp, "RX: %lu", (unsigned long)radio_driver.getPacketsRecv());
+  _display->print(tmp);
+
+  _display->setCursor(0, 30);
+  sprintf(tmp, "TX: %lu", (unsigned long)radio_driver.getPacketsSent());
+  _display->print(tmp);
+
+  _display->setCursor(0, 40);
+  sprintf(tmp, "ERR: %lu", (unsigned long)radio_driver.getPacketsRecvErrors());
+  _display->print(tmp);
 }
 
 void UITask::loop() {
@@ -114,7 +152,7 @@ void UITask::loop() {
   int ev = user_btn.check();
   if (ev == BUTTON_EVENT_CLICK) {
     if (_display->isOn()) {
-      // TODO: any action ?
+      _page = (_page + 1) % 2;   // cycle to next page
     } else {
       _display->turnOn();
     }
@@ -125,6 +163,11 @@ void UITask::loop() {
       _powering_off_at = millis() + POWEROFF_DELAY; 
   }
 #endif
+
+  if (millis() >= _next_batt_check) {
+    _batt_mv = _board->getBattMilliVolts();
+    _next_batt_check = millis() + 60000;   // battery reads are not free, keep them rare
+  }
 
   if (_display->isOn()) {
     if (millis() >= _next_refresh) {
