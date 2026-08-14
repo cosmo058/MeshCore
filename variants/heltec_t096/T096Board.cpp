@@ -113,7 +113,7 @@ void T096Board::variant_shutdown() {
 
 void T096Board::powerOff() {
   loRaFEMControl.setSleepModeEnable();
-  nrf_gpio_cfg_default(PIN_GPS_EN); // 363uA down to 39uA
+  variant_shutdown(); // release peripheral pins (LED, TFT, SPI, LoRa PA, GPS) before SYSTEMOFF
   NRF52Board::powerOff();
 }
 
